@@ -1,0 +1,13 @@
+[package]
+name = "motion-hub"
+version = "0.1.0"
+edition = "2021"
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
