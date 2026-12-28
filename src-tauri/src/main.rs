@@ -21,6 +21,17 @@ async fn release(repo: &str, path: &str) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn catalog() -> Result<Value, String> {
+    let own = option_env!("GITHUB_REPOSITORY").ok_or("Build this app with GitHub Actions")?;
+    let mut list: Value = get(&format!("https://raw.githubusercontent.com/{own}/main/catalog.json")).await?
+        .json().await.map_err(|e| e.to_string())?;
+    for item in list.as_array_mut().ok_or("catalog.json must be a list")? {
+        if item["repo"] == "self" { item["repo"] = json!(own); }
+    }
+    Ok(list)
+}
+
+#[tauri::command]
 async fn latest_version(repo: String) -> Result<String, String> {
     let r = release(&repo, "latest").await?;
     r["tag_name"].as_str().map(plain).ok_or("Release has no tag".into())
@@ -100,7 +111,7 @@ async fn update(handle: AppHandle, product_id: String, repo: String, suffix: Str
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![latest_version, installed_version, update])
+        .invoke_handler(tauri::generate_handler![catalog, latest_version, installed_version, update])
         .run(tauri::generate_context!())
         .expect("failed to start MOTION HUB");
 }

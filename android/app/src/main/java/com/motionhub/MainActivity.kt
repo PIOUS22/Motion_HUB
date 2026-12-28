@@ -20,13 +20,22 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.delay
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-private val NAMES = listOf("Motion PDF", "Motion Print", "Motion Downloader", "Motionfix", "Motion QR", "Motion Book Setup")
+data class Entry(val name: String, val repo: String, val pkg: String)
+
+private fun catalog(): List<Entry> {
+    val own = BuildConfig.REPO
+    val json = JSONArray(open("https://raw.githubusercontent.com/$own/main/catalog.json").inputStream.bufferedReader().readText())
+    return (0 until json.length()).map { json.getJSONObject(it) }.filter { it.optString("androidPackage").isNotEmpty() }
+        .map { Entry(it.getString("name"), it.getString("repo").let { r -> if (r == "self") own else r }, it.getString("androidPackage")) }
+}
 
 data class Release(val version: String, val url: String, val sha256: String)
 
@@ -93,7 +102,14 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("MOTION HUB", style = MaterialTheme.typography.headlineSmall)
-                        NAMES.forEach { key(it) { Product(applicationContext, this@MainActivity, it) } }
+                        var apps by remember { mutableStateOf(emptyList<Entry>()) }
+                        var error by remember { mutableStateOf("") }
+                        LaunchedEffect(Unit) {
+                            try { apps = withContext(Dispatchers.IO) { catalog() } }
+                            catch (e: Exception) { error = "Could not load apps: ${e.message}" }
+                        }
+                        if (error.isNotEmpty()) Text(error)
+                        apps.forEach { key(it.name) { Product(applicationContext, this@MainActivity, it) } }
                     }
                 }
             }
@@ -102,10 +118,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Product(app: Context, activity: Context, name: String) {
-    val prefs = remember { app.getSharedPreferences("hub", Context.MODE_PRIVATE) }
-    var repo by remember { mutableStateOf(prefs.getString("$name.repo", "")!!) }
-    var pkg by remember { mutableStateOf(prefs.getString("$name.pkg", "")!!) }
+fun Product(app: Context, activity: Context, entry: Entry) {
+    val (name, repo, pkg) = entry
     var status by remember { mutableStateOf("Not checked") }
     var release by remember { mutableStateOf<Release?>(null) }
     var apk by remember { mutableStateOf<File?>(null) }
@@ -122,6 +136,23 @@ fun Product(app: Context, activity: Context, name: String) {
         }
     }
 
+    fun reset() { release = null; apk = null; status = "Not checked" }
+
+    fun check() = launchJob {
+        reset(); status = "Checking"
+        val r = withContext(Dispatchers.IO) { latest(repo) }
+        val current = app.installed(pkg)
+        if (current == r.version) status = "Up to date: $current"
+        else { release = r; status = "Update available: ${current ?: "not installed"} → ${r.version}" }
+    }
+
+    LaunchedEffect(entry) {
+        while (true) {
+            if (!busy) check()
+            delay(6 * 60 * 60 * 1000L)
+        }
+    }
+
     // Success is reported only after the installed version is read back.
     LifecycleResumeEffect(release, apk) {
         val r = release
@@ -132,27 +163,13 @@ fun Product(app: Context, activity: Context, name: String) {
         onPauseOrDispose { }
     }
 
-    fun reset() { release = null; apk = null; status = "Not checked" }
-
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(name, style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(repo, { repo = it.trim(); prefs.edit().putString("$name.repo", repo).apply(); reset() },
-                Modifier.fillMaxWidth(), enabled = !busy, label = { Text("Repository (owner/name)") }, singleLine = true)
-            OutlinedTextField(pkg, { pkg = it.trim(); prefs.edit().putString("$name.pkg", pkg).apply(); reset() },
-                Modifier.fillMaxWidth(), enabled = !busy, label = { Text("Android package name") }, singleLine = true)
             Text(status)
             progress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !busy && repo.isNotEmpty() && pkg.isNotEmpty(), onClick = {
-                    launchJob {
-                        reset(); status = "Checking"
-                        val r = withContext(Dispatchers.IO) { latest(repo) }
-                        val current = app.installed(pkg)
-                        if (current == r.version) status = "Up to date: $current"
-                        else { release = r; status = "Update available: ${current ?: "not installed"} → ${r.version}" }
-                    }
-                }) { Text("Check") }
+                OutlinedButton(enabled = !busy, onClick = { check() }) { Text("Check") }
                 val r = release
                 if (r != null) Button(enabled = !busy, onClick = {
                     val ready = apk
